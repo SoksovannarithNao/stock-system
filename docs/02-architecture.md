@@ -34,7 +34,7 @@ The mobile app is the primary client. The backend is a sync and identity service
 | **UI layer** | Screens and widgets. Reads reactive streams from repositories. Never calls HTTP directly. |
 | **State layer (Riverpod)** | Controllers/providers for session, catalog, movements, sync status, settings. |
 | **Repository layer** | Domain operations. Writes domain rows and outbox entries in one local transaction. |
-| **Local database (Drift)** | Source of truth for the device. Domain tables, derived balances, outbox, sync cursor, conflicts. |
+| **Local database (Drift)** | Working copy for the device. Domain tables, immutable movements, `movement_sync_status`, derived balances, outbox, sync cursor, conflicts, and local audit events. |
 | **Sync engine** | Drains outbox to the server, pulls changes, applies them transactionally, updates cursor, reports status. Runs off the UI isolate where practical. |
 | **Import/export service** | Parses and validates files, performs dry runs, writes through repositories, produces error reports. |
 | **Secure storage** | Access/refresh tokens, device identity secrets. |
@@ -45,9 +45,9 @@ The mobile app is the primary client. The backend is a sync and identity service
 |---|---|
 | **Auth service** | Login, refresh, logout, password reset, device registration, role claims. |
 | **Sync API** | Idempotent push, incremental change feed, bootstrap snapshot, conflict results. |
-| **Domain validation** | Referential integrity, version checks, movement rules (e.g., transfer pairs), role authorization. |
+| **Domain validation** | Referential integrity, version checks, movement validity, role authorization, approval rules; business-rule problems become flags. |
 | **Change log** | Monotonic server sequence per business; source of pull changes. |
-| **Audit log** | Append-only record of sensitive master-data and access changes. |
+| **Audit log** | Append-only record covering the fixed FR-X2 list, including auth, master data, roles, devices, movement decisions, imports, exports, and restores. |
 | **PostgreSQL** | Canonical server state, auth tables, change log, op log. |
 | **Admin (later)** | Web console for users, devices, and support. Not part of MVP. |
 
@@ -64,7 +64,8 @@ sequenceDiagram
 
     UI->>Repo: record movement
     Repo->>DB: BEGIN
-    Repo->>DB: insert stock_movement
+    Repo->>DB: insert stock_movement + content_hash
+    Repo->>DB: insert movement_sync_status (pending)
     Repo->>DB: update cached balance
     Repo->>DB: insert sync_outbox row
     Repo->>DB: COMMIT
@@ -90,24 +91,27 @@ sequenceDiagram
     Client->>API: POST /v1/sync/push (outbox batch)
     API->>DB: apply idempotently, bump versions, append change_log
     API-->>Client: per-op results + server_seq
-    Client->>Client: mark applied ops, record conflicts
+    Client->>Client: remove applied ops, merge server metadata into movement_sync_status, record conflicts and rejections
     Client->>API: GET /v1/sync/changes?cursor=N
     API-->>Client: changes, next_cursor
     Client->>Client: apply page in one transaction, advance cursor
     Client->>Client: refresh balances/UI
 ```
 
-Push runs before pull so the client's own work is acknowledged first, reducing conflict surprise. Pull then brings in remote work. See [04 — Offline Sync](04-offline-sync.md) for the full protocol.
+Push runs before pull so the client's own work is acknowledged first, reducing conflict surprise. Pull then brings in remote work. Sync order is fixed: bootstrap if needed, push oldest-first with parents before children, pull ascending by `server_seq`, then push again if the pull unblocked a retryable operation. See [00 — Firm Rules](00-firm-rules.md) and [04 — Offline Sync](04-offline-sync.md).
 
 ## 5. Offline-first rules
 
 1. **Local database is the working source of truth.** The server is a durable shared copy, not a dependency for rendering.
 2. **Every synced write goes through the outbox** in the same transaction as the domain change.
-3. **Stock is an append-only ledger.** Movements are inserted, never updated or deleted. Corrections are new movements.
-4. **Balances are derived, never synchronized as authoritative values.** They are recalculated from movements and cached for speed.
+3. **Stock is an append-only ledger.** Movements are inserted, never updated or deleted. Corrections are new movements. Server acknowledgment metadata goes into `movement_sync_status`, never into the movement row.
+4. **Balances are derived, never synchronized as authoritative values.** They are recalculated from movements and cached for speed. Rejected and integrity-error movements are excluded.
 5. **The server owns sync ordering**, not device clocks. The client cursor is a server sequence.
-6. **Every write carries a stable ID** generated on the device, so retries and duplicate pushes are harmless.
+6. **Every write carries a stable ID** generated on the device, so retries and duplicate pushes are harmless. Idempotency is scoped by `(business_id, op_id)`.
 7. **Sync failures degrade the sync indicator, not the app.** The user can keep working.
+8. **The server always accepts real movements and flags problems.** Negative stock, clock skew, incomplete transfers, and suspicious patterns are flags, not rejections. Only invalid or unauthorized operations are rejected, and a rejected movement is excluded locally from balances while its evidence remains.
+9. **The server records identity and time.** Actor, device, and authoritative timestamps come from the authenticated session and server clock. `occurred_at` is business time only.
+10. **One edit rule and one sync order.** Master data is server-order last-write-wins with a conflict log; stale edits and duplicate codes are explicitly flagged. Movements are append-only facts. Sync follows the fixed order in [00 — Firm Rules](00-firm-rules.md). Bootstrap is non-destructive.
 
 ## 6. Backend API surface (proposed)
 
@@ -118,6 +122,8 @@ Push runs before pull so the client's own work is acknowledged first, reducing c
 | `POST` | `/v1/auth/logout` | Revoke current session/device |
 | `POST` | `/v1/auth/password-reset` | Request/confirm reset |
 | `POST` | `/v1/devices` | Register device after login |
+| `POST` | `/v1/devices/{id}/revoke` | Revoke a device |
+| `POST` | `/v1/devices/{id}/wipe` | Queue a mandatory remote wipe |
 | `GET` | `/v1/sync/bootstrap` | Full snapshot + starting cursor for new device |
 | `POST` | `/v1/sync/push` | Apply a batch of outbox operations |
 | `GET` | `/v1/sync/changes?cursor=&limit=` | Pull incremental changes |
@@ -139,7 +145,7 @@ POST /v1/sync/push
       "entity_id": "0193f0d3-...",
       "op": "insert",
       "base_version": null,
-      "client_ts": "2026-12-02T10:15:00Z",
+      "client_created_at": "2026-12-02T10:15:00Z",
       "payload": {
         "product_id": "0193f0a0-...",
         "location_id": "0193f0b0-...",
@@ -158,15 +164,24 @@ POST /v1/sync/push
     {
       "op_id": "0193f0d2-...",
       "status": "applied",
-      "server_version": 1,
-      "server_seq": 1042
+      "server_version": null,
+      "server_seq": 1042,
+      "recorded_by": "0193f0aa-...",
+      "recorded_at": "2026-12-02T10:15:03Z",
+      "flags": []
     }
   ],
   "next_cursor": 1042
 }
 ```
 
-`status` is one of `applied`, `duplicate`, `conflict`, `rejected`, `retryable`.
+`status` is one of `applied`, `duplicate`, `conflict`, `rejected`, `retryable`, `integrity_error`.
+
+- `applied` may carry `flags` for business-rule problems (for example, `negative_balance`, `clock_skew`, `transfer_incomplete`, `approval_required`). A flagged movement is still persisted.
+- For master-data edits, `applied` may also carry `previous`, `conflict_id`, and `stale_edit: true` when the server applied an edit over a stale base version.
+- `conflict` is used for lifecycle conflicts such as editing a tombstoned record, not for ordinary version races.
+- `rejected` means the operation was not a real movement/edit. The client marks a local movement rejected and excludes it from balances.
+- `recorded_by` and `recorded_at` are server-derived; any client-supplied actor or timestamp is ignored. They are stored locally in `movement_sync_status`, not in the movement row.
 
 ## 7. Deployment topology (proposed)
 
@@ -201,10 +216,18 @@ flowchart TB
 | Push partially applied | Server returns per-op results; client marks each op independently. |
 | App killed mid-push | In-flight ops reset to pending on next start; op IDs make re-push safe. |
 | Token expired offline | Read-only or grace-period behavior per policy; re-auth required when online. |
-| Pull cursor expired | Client performs bootstrap/resync; local unsynced outbox is preserved and pushed first. |
-| Local DB corrupted | Detect on open; offer restore from backup; never silently wipe. |
+| Pull cursor expired | Client performs non-destructive bootstrap; local unsynced outbox is preserved and pushed first. |
+| Local DB corrupted | Detect on open; offer authenticated backup restore; never silently wipe. Restore quarantines the old outbox and forces a snapshot before pushing. |
 | Schema mismatch | Client stops sync, prompts update; no destructive migration without backup. |
-| Duplicate movement | Rejected as duplicate by id; balance unchanged. |
+| Duplicate movement | Recognized as a duplicate by id and `content_hash`; balance unchanged. |
+| Negative stock after offline merge | Movement accepted; `negative_balance` flag recorded and shown. |
+| Clock skew / future-dated movement | Movement accepted; `clock_skew` flag recorded and shown. |
+| Incomplete transfer pair | Accepted halves retained; `transfer_incomplete` flag raised until matched. |
+| Server rejects a queued movement | Local status `rejected`; excluded from balance and stock value; evidence retained in issues view. |
+| Offline duplicate SKU/barcode | Both products accepted; later one gets `code_conflict` and a provisional code; movements still apply by product ID. |
+| Stale master-data edit | Applied in server order with `stale_edit` conflict; shown in review, never silent. |
+| Device clock rolled back during grace | App becomes read-only; online re-auth required; lease is not extended. |
+| Remote wipe received | Mandatory execution; no user veto; app locks out sync until wipe confirms. |
 
 ## 9. Alternatives considered
 
@@ -220,7 +243,8 @@ flowchart TB
 
 - Custom sync engine vs. a managed sync product (PowerSync).
 - Backend stack confirmation: FastAPI/PostgreSQL vs. Supabase.
-- Single-user vs. multi-user roles in v1.
 - Single default location vs. multi-location UI in v1.
+
+Confirmed: per-person accounts with server-enforced roles are required in v1, and the four binding rules in [00 — Firm Rules](00-firm-rules.md) are fixed.
 
 See [09 — Open Questions](09-open-questions.md).

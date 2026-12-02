@@ -7,7 +7,7 @@
 
 Users must be able to own and move their data without the backend:
 
-- **JSON backup** for full-fidelity device recovery and migration.
+- **Encrypted JSON backup** for full-fidelity device recovery and migration.
 - **CSV import** for onboarding a catalog and opening stock from a spreadsheet.
 - **CSV export** for analysis, sharing with an accountant, or moving to another system.
 
@@ -17,10 +17,10 @@ All import/export runs on the device and works offline. It does not require the 
 
 | Format | Direction | Use case | Fidelity |
 |---|---|---|---|
-| JSON backup (`.json`) | Export / import | Full local backup, device migration, disaster recovery | Complete domain data |
-| Products CSV (`.csv`) | Export / import | Bulk catalog setup and editing | Products + categories + opening stock |
-| Balances CSV (`.csv`) | Export | Stock-level review | Current balances |
-| Movements CSV (`.csv`) | Export | Audit and analysis | Movement history |
+| Encrypted JSON backup (`.json`) | Export / import | Full local backup, device migration, disaster recovery | Complete domain data; authenticated and encrypted |
+| Products CSV (`.csv`) | Export / import | Bulk catalog setup and editing | Products + categories + opening stock; not a backup |
+| Balances CSV (`.csv`) | Export | Stock-level review | Current balances; not a backup |
+| Movements CSV (`.csv`) | Export | Audit and analysis | Movement history; not a backup |
 | Excel (`.xlsx`) | Import / export | Spreadsheet-friendly workflows | Phase 2 (later) |
 
 CSV is UTF-8. Export uses comma separators, quoted fields when needed, and ISO-8601 timestamps. Import tolerates UTF-8 with or without BOM and both `\n` and `\r\n` line endings.
@@ -32,65 +32,87 @@ CSV is UTF-8. Export uses comma separators, quoted fields when needed, and ISO-8
 ```json
 {
   "format": "stock-system-backup",
-  "schema_version": 1,
-  "exported_at": "2026-12-02T10:30:00.000Z",
-  "app_version": "0.1.0",
-  "app_build": 1,
-  "device_id": "0193f0c2-7d10-7c3a-9e4e-2b1d4a9f0001",
-  "business": {
-    "id": "0193f000-0000-7000-8000-000000000001",
-    "name": "Corner Shop",
-    "currency_code": "USD",
-    "timezone": "Asia/Phnom_Penh",
-    "settings": {}
+  "schema_version": 2,
+  "cipher": "xchacha20-poly1305",
+  "kdf": {
+    "name": "argon2id",
+    "salt": "base64:...",
+    "memory_kib": 65536,
+    "iterations": 3,
+    "parallelism": 1
   },
-  "tables": {
-    "locations": [],
-    "categories": [],
-    "products": [],
-    "stock_movements": []
-  },
-  "checksum": "sha256:9f2c..."
+  "nonce": "base64:...",
+  "ciphertext": "base64:...",
+  "manifest": {
+    "exported_at": "2026-12-02T10:30:00.000Z",
+    "app_version": "0.2.0",
+    "business_id": "0193f000-0000-7000-8000-000000000001",
+    "counts": {
+      "products": 0,
+      "movements": 0
+    },
+    "content_hash": "sha256:9f2c..."
+  }
 }
 ```
 
 ### 3.2 Rules
 
 - `format` and `schema_version` are required and checked before parsing data.
-- `checksum` is SHA-256 over the canonical JSON of `tables` (keys sorted, no insignificant whitespace). The importer must verify it before writing.
+- The backup payload is encrypted and authenticated with a user-supplied passphrase using Argon2id key derivation and an AEAD cipher (XChaCha20-Poly1305). A plain SHA-256 checksum is **not** accepted as authenticity; it cannot prevent a rewritten backup.
+- The canonical `manifest` is passed as AEAD associated data. After decryption, `counts` and `content_hash` are verified against the plaintext payload. Changing the ciphertext, nonce, or manifest makes authentication fail before any write.
+- The passphrase is never stored in the backup, the app, or the server. Losing it makes the backup unrecoverable. The UI requires a passphrase of at least 12 characters, a confirmation entry, and an explicit warning that there is no recovery without it.
+- The backup is written to a temporary file, read back, decrypted, and validated before it replaces the previous good backup.
 - `stock_balances` is **not** included; balances are rebuilt from movements after import.
 - Credentials, tokens, device secrets, sync outbox, and server logs are **never** included.
+- Server-authoritative fields (`recorded_by`, `device_id`, `recorded_at`, `updated_at`) are preserved as historical values for local recovery, but the server never treats a restored value as authority. Restored movements are not pushed as new history.
 - Attachments/images are excluded in v1; a later version may add a bundled archive with an explicit manifest.
 - Decimal quantities and prices are exported as integers in their stored scale, so no precision is lost. Human-readable CSV exports convert to decimal strings.
-- The file is pretty-printed for inspectability; size is not a primary concern for the scale target.
+- CSV exports are not full backups and are not accepted as a restore source. They may contain plaintext business data and therefore carry the normal sharing warning.
 
 ### 3.3 Restore modes
 
 | Mode | Behavior | When to use |
 |---|---|---|
-| **Replace local** (default) | Verify, confirm, back up the current DB, clear domain tables, import all rows, rebuild balances | New device, reinstall, local recovery |
+| **Replace local** (default) | Authenticate, decrypt, validate into a staging database, create a safety backup, replace domain tables in one transaction, quarantine the current outbox, and force a snapshot on next sync | New device, reinstall, local recovery |
 | **Merge by ID** | Insert missing records; skip identical; conflict on differing records | Advanced recovery; later phase |
 
-Restore always requires an explicit confirmation that names the file and record counts. The app creates a safety backup of the current state first.
+Restore always requires an explicit confirmation that names the file and record counts, plus the backup passphrase. The app creates an authenticated safety backup of the current domain data first, and copies the current outbox into quarantine. It never clears the live tables before validation succeeds.
+
+```text
+BEGIN
+  COPY current sync_outbox TO sync_outbox_quarantine
+  DELETE FROM domain tables only
+  INSERT validated locations, categories, products, movements, historical sync metadata
+  REBUILD stock_balances from non-rejected movements
+  PRESERVE sync_state identity fields; SET last_pull_cursor = snapshot_required
+  APPEND local_audit_log('restore.complete', file_hash, counts)
+COMMIT
+```
+
+If validation, insertion, or balance rebuild fails, the transaction rolls back and the live database is unchanged. A restore into a clean install has no outbox to quarantine. The restored backup's own outbox and cursor are never trusted. Quarantined operations are **not** auto-pushed, because their payloads may reference records the restore replaced; the user can inspect them after bootstrap and deliberately re-queue or discard them. Because `last_pull_cursor` is `snapshot_required`, the next online session bootstraps before pushing anything. A restore can therefore never rewrite server history with an old local cursor or a stale queued operation.
 
 ### 3.4 Orders and dependencies
 
-Import in this order, all inside one transaction for supported file sizes:
+Import in this order, all inside one transaction:
 
 1. Business settings
 2. Locations
 3. Categories (parents before children)
 4. Products
 5. Stock movements (must reference existing products/locations)
+6. `movement_sync_status` historical metadata (not authoritative)
+7. Rebuild balances
 
-If a referenced record is missing, the import fails with row-level errors before committing.
+If a referenced record is missing, the import fails with row-level errors before committing. There is no partial live-table swap.
 
 ### 3.5 Server relationship
 
 A backup is a **local** recovery tool, not a server disaster-recovery mechanism. The server keeps its own PostgreSQL backups.
 
-- Restoring on a device that is signed into an account with server data: restore locally, then sync. Server bootstrap is the authoritative shared copy.
-- Restoring to an empty account/server: the restored records are local. A later "upload restored data" mode can queue them for sync; this is not part of the first MVP and must be designed carefully to avoid conflicts.
+- Restoring on a device signed into an account with server data: restore locally for recovery/inspection, then set the cursor to `snapshot_required` and bootstrap. The server's snapshot is authoritative; the restore never rewrites server history.
+- Restored movements and master records are **not** pushed to the server as new history in v1. A separate "import restored data into an empty business" migration flow is post-v1 and must be designed as a new business import, not a replay of old audit records.
+- If the restored backup is newer than the local database but older than the server, the server wins after bootstrap. Conflicts are logged; nothing is silently overwritten.
 
 ## 4. Products CSV
 
@@ -137,16 +159,17 @@ PAPER-A4,A4 paper ream,8850000000029,Paper,pcs,3.20,4.50,10,500 sheets,true,MAIN
 - Existing SKU in create-only mode: skipped with a reason.
 - Existing SKU in upsert mode: update fields present in the row. Empty optional cells mean "leave unchanged" rather than "clear", unless a later explicit "replace values" flag is added.
 - Re-importing a file with the same fingerprint: warn that this batch was already imported; require an override to proceed.
+- The fingerprint is SHA-256 over the **normalized parsed rows** (headers, values, business_id, mode), not raw file bytes. Re-saving the same data with different quoting, line endings, or column order produces the same fingerprint; a genuinely different file does not.
 
 ### 4.5 Opening stock idempotency
 
-Opening movements created by import use deterministic IDs derived from:
+Opening movements created by import use deterministic IDs derived from the **stable business key**, never from the file hash or row position:
 
 ```
-UUIDv5(namespace = business_id, key = "import-opening:" + file_hash + ":" + row_number + ":" + sku)
+UUIDv5(namespace = business_id, key = "opening:" + product_id + ":" + location_id)
 ```
 
-Re-importing the same file therefore produces the same movement IDs, which the sync layer and local database treat as duplicates. A different file with the same opening quantities still creates new movements; that is intentional because it is a different import.
+`product_id` is resolved before the movement is created: the existing product's ID on upsert, or the new client-generated UUID when the row creates it. There is at most one `opening` movement per product/location, so re-importing, re-saving, reordering, or splitting the same catalog cannot add opening stock twice. A deliberate later re-count is an `adjustment_in`/`adjustment_out` with a reason, not another opening. The file fingerprint is used only to warn about re-importing the same batch.
 
 ## 5. Export formats
 
@@ -160,17 +183,25 @@ Prices are decimal strings; quantities decimal. Archived products are included w
 
 Columns: `sku, product_name, location_code, quantity, unit, cost_price, stock_value, reorder_level, below_reorder, updated_at`.
 
-`below_reorder` is `true`/`false`. Stock value uses the product's current cost price in v1; document the valuation method chosen.
+`below_reorder` is `true`/`false`. Stock value uses the product's current cost price in v1. Quantities are scaled ×1000 and cost is per whole unit, so the value must divide by `QTY_SCALE`:
+
+```
+stock_value_minor = round_half_up(SUM(quantity * cost_price_minor) / QTY_SCALE)
+```
+
+Without the division the value is 1000× too high.
 
 ### 5.3 Movements CSV
 
-Columns: `movement_id, occurred_at, type, sku, product_name, location_code, quantity_delta, unit, unit_cost, reference_type, reference_id, note, created_by, device_id, created_at`.
+Columns: `movement_id, occurred_at, type, sku, product_name, location_code, quantity_delta, unit, unit_cost, reason_code, reference_type, reference_id, note, recorded_by, device_id, recorded_at, flags`.
 
 Export can be filtered by date range, location, and product. Large exports stream to a file rather than building one string in memory.
 
 ### 5.4 CSV safety on export
 
 Spreadsheet applications execute cells beginning with `=`, `+`, `-`, `@`, tab, or carriage return. Export prefixes such a cell with a single quote (`'`) or wraps/escapes it according to the chosen strategy, so opening the file cannot trigger formula execution. Normal negative quantities must remain numeric; the escaping rule applies to text fields only.
+
+Every export writes an `export.complete` audit entry in `local_audit_log` with the format, row counts, and a file hash — never the exported business data. Every restore attempt writes `restore.complete` or `restore.failed` with the file hash and counts. These local audit entries sync as audit events when the device is online.
 
 ## 6. Import UX flow
 
@@ -184,9 +215,9 @@ Spreadsheet applications execute cells beginning with `=`, `+`, `-`, `@`, tab, o
    - Option to export the full error report as CSV.
 6. **Choose mode** (create-only/upsert/replace for backup).
 7. **Confirm** with an explicit summary. For replace, require typing a confirmation or a second dialog and create a safety backup first.
-8. **Execute** with progress (rows processed / total) and a cancel action between chunks.
-9. **Result**: summary, error CSV, and a link to view imported/updated records.
-10. **Sync**: imported records enqueue outbox operations so they reach the server.
+8. **Execute** with progress (rows processed / total); cancel is allowed before the commit point and rolls back cleanly.
+9. **Result**: summary, error CSV, a link to view imported/updated records, and an `import.complete` entry in `local_audit_log`.
+10. **Sync**: imported records enqueue outbox operations so they reach the server; the audit entry syncs as an audit event, never as a movement.
 
 ## 7. Validation rules
 
@@ -217,12 +248,13 @@ Spreadsheet applications execute cells beginning with `=`, `+`, `-`, `@`, tab, o
 - Opening quantity requires a valid product and location.
 - Transfer movements in an imported file must be valid pairs (not supported in MVP CSV; transfers are app-only).
 - Movement references must exist after earlier rows are applied.
+- Imported adjustments (not in MVP CSV) require a valid `reason_code`; the importer applies the same rule as the app.
 
 ## 8. Error handling
 
 - Errors are collected per row; the dry run never commits.
 - The import aborts before writing if any structural error exists.
-- In commit phase, the import is all-or-nothing for up to 10,000 rows. Larger imports are processed in chunks with an import batch record; if a chunk fails, the batch is marked failed and the user can retry from the last committed chunk (later phase).
+- In the commit phase, the import is all-or-nothing for the full supported limit of 50,000 rows: validate and write in one transaction, and roll back every row if any row fails. Chunked or resumable imports above 50,000 rows are not part of v1; they must never silently partially commit.
 - Error CSV columns: `row_number, column, value, error_code, message`.
 - User-facing messages are actionable, e.g. "Barcode 885... is already used by SKU PEN-RED-02", not "constraint violation".
 
@@ -236,16 +268,20 @@ Spreadsheet applications execute cells beginning with `=`, `+`, `-`, `@`, tab, o
 | Huge file exhausts memory | Stream rows; enforce limits; run in isolate |
 | Malformed numbers | Integer parsing with bounds; reject NaN/infinity |
 | SQL injection | Parameterized queries through Drift/SQLAlchemy |
-| Sensitive data in backups | Exclude tokens/credentials; warn that backups contain business data |
+| Sensitive data in backups | Encrypted and authenticated; exclude tokens/credentials; warn that backups contain business data |
 | Accidental data loss on restore | Safety backup, explicit confirmation, dry-run summary |
-| Duplicate opening stock | Deterministic movement IDs and file fingerprint |
-| Interrupted import | Transaction boundaries; batch status; no partial product/movement mismatch |
+| Duplicate opening stock | One stable opening ID per product/location; normalized file fingerprint |
+| Interrupted import | Single-transaction rollback; no partial product/movement mismatch |
+| Tampered or rewritten backup | AEAD authentication fails; a plain checksum is never treated as authenticity |
+| Restore rewrites history | Validate in staging, then replace live domain tables only inside one rollback-safe transaction; server bootstrap remains authoritative |
+| Pending outbox across restore | Quarantined, never auto-pushed into a replaced dataset; cursor set to `snapshot_required` |
+| Import/export/restore not audited | Append a local audit entry and sync it as an audit event (never as a stock movement) |
 
-Backups are unencrypted in v1. The UI must state this clearly. Password-encrypted backups (`.ssbackup`, AES-256-GCM with Argon2id key derivation) are planned for the next phase.
+Backups are encrypted and authenticated in v1 (XChaCha20-Poly1305 with Argon2id key derivation, JSON envelope). The passphrase is never stored in the backup, the app, or the server, so the UI must state that losing it makes the backup unrecoverable and that a plain checksum detects corruption only, not tampering.
 
 ## 10. Round-trip guarantees
 
-- Export → import into a clean local database → export again produces the same domain data (ignoring export timestamp, device ID, and ordering).
+- Export → decrypt/import into a clean local database → export again produces the same domain data (ignoring export timestamp, nonce, device ID, and ordering).
 - Quantities and prices survive the trip without precision loss.
 - Movement IDs and timestamps are preserved.
 - Balances recalculated after import match the pre-export balances exactly.
@@ -256,5 +292,5 @@ These guarantees are covered by automated tests, including files with Unicode na
 
 - Is Excel required for launch, or is CSV enough?
 - Should category and location auto-creation be allowed during import?
-- What is the maximum realistic catalog size for a single import?
+- The v1 import cap is 50,000 rows (Q14); validate the atomic transaction on low-end devices during Phase 3.
 - Do users need scheduled/automatic backups to a cloud folder?
