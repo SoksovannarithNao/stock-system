@@ -19,7 +19,7 @@
 | **1. Foundation** | Flutter scaffold, local DB v1, CI, config, navigation | Phase 0 | S–M |
 | **2. Local inventory MVP** | Catalog, movements, balances, dashboard, search | Phase 1 | M–L |
 | **3. Import/export** | CSV, JSON backup/restore, validation UX | Phase 2 | M |
-| **4. Backend + sync** | Auth, devices, bootstrap, push/pull, conflict log | Phase 2; backend decision | L |
+| **4. Backend + sync** | Per-person auth, devices, accept-and-flag movements, bootstrap, push/pull, conflict log | Phase 2; backend decision | L |
 | **5. Hardening** | Multi-device edge cases, performance, security, background sync | Phase 4 | M–L |
 | **6. Release** | Signing, monitoring, store readiness, beta | Phase 5 | S–M |
 | **7. Post-v1** | Multi-location UI, transfers, barcode, reports, web admin | Phase 6 | Ongoing |
@@ -38,8 +38,9 @@ Deliverables:
 
 Exit criteria:
 
-- Backend approach and sync build/buy confirmed.
-- Platform priority, user model, location model, and MVP scope confirmed.
+- Backend approach and sync build/buy confirmed (Q1-A: FastAPI + PostgreSQL + custom sync).
+- Per-person user model confirmed (already decided by R3).
+- Platform priority (Q2-A: Android first) and location model (Q4-A: single default location UI) confirmed; MVP scope confirmed.
 - No blocking question remains open.
 
 ## 4. Phase 1 — Foundation
@@ -74,19 +75,24 @@ Exit criteria:
 
 Deliverables:
 
-- Onboarding: create business, default location, currency.
+- Onboarding: create business, default location, currency, owner account.
 - Product/category management: create, edit, archive, search, filters.
-- Stock operations: opening, receipt, issue, adjustment; immutable movement history.
-- Derived balances, low-stock indicators, negative-stock warning/policy.
-- Dashboard: active SKUs, stock value, low stock, recent activity.
-- Movement filters and product detail timeline.
-- Actor/device/timestamp audit fields on movements.
+- Stock operations: opening, receipt, issue, adjustment; immutable movement history with `content_hash`.
+- Reason picker with mandatory `reason_code` for adjustments and manual issues; `other` requires a note.
+- Separate local `movement_sync_status` table so server metadata can be stored without updating a movement.
+- High-risk adjustment thresholds and an approval-request state; owner/admin override for the negative-stock block.
+- Derived balances, low-stock indicators, client-side negative-stock warning/policy.
+- Dashboard: active SKUs, stock value using `quantity × cost / QTY_SCALE`, low stock, recent activity.
+- Movement filters and product detail timeline; actor/time fields modeled as server-authoritative with local provisional display.
 - Unit, widget, and integration tests for core flows.
 
 Exit criteria:
 
 - A user can set up a catalog and run a full stock cycle entirely offline.
 - Balances equal the sum of movements in automated tests.
+- An adjustment or manual issue cannot be saved without a reason.
+- A high-risk adjustment is flagged and cannot be approved by its creator (except the flagged sole-approver case).
+- Stock value equals `SUM(scaled balance × cost) / QTY_SCALE` in tests.
 - App restart/crash preserves all data.
 - Empty, loading, error, and large-list states are handled.
 - No network is required anywhere in the core flow.
@@ -100,20 +106,23 @@ Exit criteria:
 Deliverables:
 
 - CSV product/opening-stock import with dry run, preview, row errors, and modes.
-- CSV exports: products, balances, movements.
-- Versioned JSON backup export with checksum.
-- Restore with validation, safety backup, and progress.
-- Deterministic opening movement IDs.
-- Formula-injection protection and file limits.
-- Round-trip and malformed-file tests.
+- CSV exports: products, balances, movements, with movement sync state and flags.
+- Versioned JSON backup with Argon2id + AEAD encryption, authenticated manifest, and content hash.
+- Restore into staging, one rollback-safe transaction, safety backup, outbox quarantine, and `snapshot_required` cursor.
+- One deterministic opening movement per product/location, independent of file hash or row order.
+- Formula-injection protection, file limits, and a 50,000-row atomic import ceiling.
+- Local audit entries for import, export, and restore; sync them as audit events.
+- Round-trip, tamper-detection, interrupted-restore, and malformed-file tests.
 
 Exit criteria:
 
-- A 5k-row catalog imports with clear errors and no partial writes.
+- A 50k-row catalog imports atomically with clear errors and no partial writes.
+- Re-saving and re-importing the same catalog never adds opening stock twice.
 - Export → clean import → export preserves domain data.
-- Restoring a backup on a clean install reproduces balances exactly.
+- A tampered backup fails authentication before any write; restoring a valid backup on a clean install reproduces balances exactly.
+- Restoring with pending outbox quarantines it and never auto-pushes stale operations.
 - Malformed, oversized, and formula-shaped files are rejected safely.
-- Imported data survives app restart.
+- Imported data survives app restart and import/export/restore events are audited.
 
 ## 7. Phase 4 — Backend, auth, and sync
 
@@ -124,23 +133,35 @@ Exit criteria:
 Deliverables:
 
 - Backend project, Docker setup, PostgreSQL, migrations, health checks.
-- Auth: login, refresh rotation, logout, password reset, device registration.
-- Role enforcement (at least owner/staff) on every endpoint.
-- Bootstrap endpoint with consistent snapshot + cursor.
-- Push endpoint with idempotency, per-op results, optimistic versions.
-- Changes endpoint with cursor pagination.
-- Client sync engine: outbox, push/pull, backoff, crash recovery, cursor.
-- Sync status UI: pending, syncing, offline, error, conflicts.
-- Conflict log and review screen.
-- Server audit log for sensitive changes.
+- Per-person accounts: login, refresh rotation, logout, password reset, device registration, user invitations/deactivation.
+- Role enforcement (owner/admin/staff/viewer) on every endpoint.
+- Server-derived actor, device, and authoritative timestamps; client identity/time ignored for authority.
+- Bootstrap endpoint with consistent snapshot + cursor; client applies it as an insert-or-merge and never deletes unpushed movements.
+- Push endpoint with `(business_id, op_id)` idempotency, per-op results, server-order LWW, accept-and-flag movement handling, and adjustment/issue reason validation.
+- Movement flags and approvals tables/API; issues view (`negative_balance`, `clock_skew`, `transfer_incomplete`, `approval_required`, etc.).
+- Rejected-movement handling: local status `rejected`, excluded from balances, retained in evidence.
+- Stale-edit `conflict_log`, duplicate-code `code_conflict`, and conflict review screen.
+- Changes endpoint with cursor pagination and `snapshot_required`.
+- Client sync engine with the fixed order: bootstrap → push oldest-first (parents first) → pull by `server_seq` → push if unblocked; plus backoff, crash recovery, cursor.
+- Sync status UI: pending, syncing, offline, error, conflicts, flagged movements, rejected movements, approval requests.
+- Server audit log covering the FR-X2 list, not only roles and devices.
+- Server-signed offline lease with clock-tamper detection; mandatory remote wipe and device revocation.
 - Contract tests between client and server.
 
 Exit criteria:
 
 - Two devices signed into one business share a consistent ledger.
 - Concurrent offline receipts merge without double-counting.
-- Replaying a batch or killing the app mid-sync never duplicates stock.
-- Cursor expiry recovers via bootstrap without losing outbox work.
+- A negative-stock or clock-skewed movement is accepted and visible as a flag, not rejected.
+- An adjustment or manual issue without a reason is rejected; a valid adjustment shows the reason and server-recorded actor.
+- A high-risk adjustment is accepted, counted, flagged, and blocked from creator approval.
+- A client cannot spoof another user or device; the server records the authenticated identity.
+- Two concurrent master-data edits resolve by server-order LWW with the previous value in the conflict log; a stale edit is flagged.
+- Offline duplicate SKU/barcode creation accepts both products and never rejects their movements.
+- A server-rejected queued movement is excluded from balances and visible in the issues view.
+- Sync always follows the fixed order; replaying a batch or killing the app mid-sync never duplicates stock.
+- Cursor expiry recovers via bootstrap without losing outbox work or deleting local movements.
+- A received remote wipe cannot be declined; clock rollback cannot extend grace.
 - Revoked/expired sessions fail safely and visibly.
 - Sync works after a long offline period with a large backlog.
 
@@ -150,20 +171,21 @@ Exit criteria:
 
 Deliverables:
 
-- Full sync test matrix: clock skew, partial failures, flaky network, rate limits, dead letters.
-- Performance pass: 10k products, 100k movements, startup, search, sync batch timing.
-- Security review against [07](07-security-and-standards.md): authz tests, secrets scan, dependency audit, rate limits.
+- Full sync test matrix: clock skew, partial failures, flaky network, rate limits, dead letters, stale edits, code conflicts, rejected movements, bootstrap with outbox, clock rollback, and mandatory wipe.
+- Performance pass: 10k products, 100k movements, 50k-row atomic import, startup, search, sync batch timing.
+- Security review against [07](07-security-and-standards.md): authz tests, secrets scan, dependency audit, rate limits, audit coverage.
 - Optional background sync (Android WorkManager; opportunistic on iOS).
-- Optional SQLCipher / encrypted backup if promoted into scope.
+- Optional SQLCipher for the local database (encrypted backups are already in v1).
 - Motion/accessibility/empty-state polish.
-- Backup/restore drills and a documented recovery runbook.
+- Encrypted backup/restore drills, tamper tests, and a documented recovery runbook.
 
 Exit criteria:
 
 - The sync test suite passes repeatedly with injected failures.
 - No known critical/high security findings.
 - Performance targets from the PRD are met on a low-end device.
-- Recovery from a lost device and from a corrupted local DB is documented and tested.
+- Recovery from a lost device (revoke + mandatory wipe) and from a corrupted local DB is documented and tested.
+- A tampered backup is rejected and a valid restore preserves outbox evidence and forces a snapshot.
 
 ## 9. Phase 6 — Release readiness
 
@@ -206,12 +228,13 @@ Prioritized only after v1 is stable:
 | Risk | Likelihood | Impact | Mitigation |
 |---|---|---|---|
 | Custom sync takes longer than planned | Medium | High | Time-box it; keep PowerSync fallback; build local MVP first |
-| Conflict UX becomes complex | Medium | Medium | LWW + conflict log for v1; movements are conflict-free |
+| Conflict UX becomes complex | Medium | Medium | Server-order LWW + conflict log; `stale_edit` review; movements are conflict-free |
 | Backend operations distract from the app | Medium | Medium | Managed Postgres, minimal API surface, Docker deploy |
 | Scope creep into accounting/POs | High | High | Enforce non-goals; post-v1 list |
-| Device/timezone/clock edge cases | Medium | Medium | Server sequence for ordering; skew detection |
-| Local data loss on migration | Low | High | Tested migrations, automatic backup prompt, export |
-| Security issue in auth/sync | Low | High | Server-side authorization, tests, review, rate limits |
+| Device/timezone/clock edge cases | Medium | Medium | Server sequence for ordering; skew detection; signed offline lease and monotonic clock check |
+| Local data loss on migration or restore | Low | High | Tested migrations, automatic encrypted backup, staging validation, safety backup, outbox quarantine |
+| Backup tampered with or passphrase lost | Medium | High | AEAD authentication, manifest checks, no key escrow; explicit unrecoverable warning |
+| Security issue in auth/sync | Low | High | Server-side authorization, tests, review, rate limits, mandatory wipe |
 | Poor performance on low-end devices | Medium | Medium | Early performance budget and device testing |
 
 ## 12. Definition of done (applies to every feature)
@@ -220,6 +243,9 @@ Prioritized only after v1 is stable:
 - Validates input on the client and the server where applicable.
 - Handles empty, loading, error, and permission-denied states.
 - Has unit and/or integration tests for the happy path and at least one failure path.
+- Leaves the immutable movement row unchanged; acknowledgment data goes to `movement_sync_status`.
+- Excludes rejected or integrity-error movements from balances and stock value.
+- Records required audit events for any security-relevant action.
 - Does not log secrets or full business payloads.
 - Is represented in the README or API contract if it changes setup or contracts.
 - Any shortcut is explicitly listed in the PR/commit notes and this document set.

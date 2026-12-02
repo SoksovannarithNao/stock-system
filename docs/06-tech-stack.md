@@ -16,6 +16,7 @@
 | Secure storage | **flutter_secure_storage** | Keychain/Keystore-backed token storage |
 | IDs | **uuid (v7)** | Time-sortable, client-generated, offline-safe |
 | CSV | **csv** package | Streaming-friendly parsing/writing with proper quoting |
+| Backup crypto | **cryptography** + Argon2id | XChaCha20-Poly1305 AEAD and passphrase-based key derivation for backups |
 | Files | **file_picker, share_plus, path_provider** | Pick/export files and share backups |
 | Localization | **intl + flutter_localizations** | Externalized strings, locale-aware formatting |
 | Crash reporting | **Sentry** | Crash and error visibility before beta/release |
@@ -122,13 +123,22 @@ Status values: **Proposed** (needs confirmation), **Accepted** (for planning), *
 | ADR-005 | Client-generated UUIDv7 identifiers | Accepted | Offline-safe, sortable |
 | ADR-006 | Integer money and scaled integer quantities | Accepted | Avoid floating-point drift |
 | ADR-007 | Riverpod as the single state-management approach | Proposed | Consistency and testability |
-| ADR-008 | FastAPI + PostgreSQL backend | Proposed | Blocking decision |
-| ADR-009 | Custom sync engine for v1, PowerSync as fallback | Proposed | Blocking decision |
-| ADR-010 | Android first, iOS before public release | Proposed | Needs confirmation |
-| ADR-011 | CSV + versioned JSON backup for data portability | Proposed | Covers MVP requirement |
+| ADR-008 | FastAPI + PostgreSQL backend | Accepted | Q1-A decided 2026-12-02 |
+| ADR-009 | Custom sync engine for v1, PowerSync as fallback | Accepted | Q1-A decided 2026-12-02; firm rules need custom semantics |
+| ADR-010 | Android first, iOS before public release | Accepted | Q2-A decided 2026-12-02 |
+| ADR-011 | CSV + versioned, encrypted, authenticated JSON backup for data portability | Accepted | Covers MVP requirement; a plain checksum is not authenticity |
 | ADR-012 | JWT access + rotating refresh tokens | Proposed | Confidential-client alternative later |
 | ADR-013 | Single business per account in v1; tenant column on the server | Proposed | Keeps v1 scope controlled |
-| ADR-014 | Last-write-wins for master data conflicts with a visible conflict log | Proposed | MVP simplification; movements never conflict |
+| ADR-014 | Server-order last-write-wins for master data with a visible conflict log | Accepted | One edit rule; phone clocks never decide |
+| ADR-015 | Server accepts every real stock movement and records problems as flags | Accepted | Negative stock, skew, incomplete transfers are flags, not rejections |
+| ADR-016 | Server derives actor, device, and authoritative timestamps | Accepted | Client-supplied identity/time is ignored for authority |
+| ADR-017 | Per-person accounts with server-enforced roles; adjustments require a reason | Accepted | No shared logins; reason codes are mandatory |
+| ADR-018 | Fixed sync order: bootstrap → push oldest-first → pull by `server_seq` → push if unblocked | Accepted | One order; push always before pull |
+| ADR-019 | Immutable movement rows plus a separate `movement_sync_status` table | Accepted | Server metadata is writable without breaking ledger immutability |
+| ADR-020 | Server-rejected movements are retained as evidence but excluded from balances | Accepted | Prevent stale stock while preserving audit |
+| ADR-021 | Bootstrap is non-destructive insert-or-merge | Accepted | Never deletes unpushed movements or outbox entries |
+| ADR-022 | `(business_id, op_id)` idempotency key | Accepted | Tenant-safe replay handling |
+| ADR-023 | Server-signed offline lease, clock-tamper detection, and mandatory remote wipe | Accepted | Clock rollback cannot extend grace; wipe cannot be declined |
 
 ## 7. Version and upgrade policy
 
