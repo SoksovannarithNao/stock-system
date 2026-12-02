@@ -1,0 +1,61 @@
+name: stock_system
+description: "Offline-first inventory and stock management app."
+publish_to: 'none'
+
+version: 0.1.0+1
+
+environment:
+  sdk: '>=3.4.3 <4.0.0'
+
+dependencies:
+  flutter:
+    sdk: flutter
+
+  cupertino_icons: ^1.0.6
+
+  # State management: Riverpod (ADR-007) - not added yet
+
+  # Local database
+  drift: ^2.5.0
+  sqlite3_flutter_libs: ^0.5.20
+
+  # Navigation
+  go_router: ^13.2.0
+
+  # HTTP client
+  dio: ^5.4.0
+
+  # Connectivity
+  connectivity_plus: ^6.0.0
+
+  # Secure storage
+  flutter_secure_storage: ^9.0.0
+
+  # Localization
+  intl: ^0.19.0
+  flutter_localizations:
+    sdk: flutter
+
+  # CSV handling
+  csv: ^5.0.0
+
+  # File picking and sharing
+  file_picker: ^6.0.0
+  share_plus: ^7.2.0
+  path_provider: ^2.1.0
+
+  # Crash reporting
+  sentry_flutter: ^8.14.2
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+
+  flutter_lints: ^3.0.0
+
+  # Drift code generation
+  drift_dev: ^2.18.0
+  build_runner: ^2.4.9
+
+flutter:
+  uses-material-design: true

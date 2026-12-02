@@ -70,7 +70,7 @@ Inventory needs joins (product + location + movement), aggregate queries, constr
 
 ## 5. Proposed repository layout
 
-This is the target shape once scaffolding starts. No code is created yet.
+This is the target shape. The Flutter app lives in `stock_system/` (shown as `app/` below).
 
 ```text
 stock-system/

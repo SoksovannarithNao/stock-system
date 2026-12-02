@@ -2,7 +2,7 @@
 
 Working title for an **offline-first inventory and stock management mobile app**.
 
-> **Status: Planning.** No application code exists yet. This repository currently contains product, architecture, data, and delivery documents only.
+> **Status: Phase 1 (Foundation).** The Flutter app scaffold is in [`stock_system/`](stock_system/README.md). Product, architecture, data, and delivery documents are in [`docs/`](docs/).
 
 ## What it is
 
