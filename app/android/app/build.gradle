@@ -1,0 +1,169 @@
+plugins {
+    id "com.android.application"
+    id "kotlin-android"
+    // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
+    id "dev.flutter.flutter-gradle-plugin"
+}
+
+def localProperties = new Properties()
+def localPropertiesFile = rootProject.file("local.properties")
+if (localPropertiesFile.exists()) {
+    localPropertiesFile.withReader("UTF-8") { reader ->
+        localProperties.load(reader)
+    }
+}
+
+def flutterVersionCode = localProperties.getProperty("flutter.versionCode")
+if (flutterVersionCode == null) {
+    flutterVersionCode = "1"
+}
+
+def flutterVersionName = localProperties.getProperty("flutter.versionName")
+if (flutterVersionName == null) {
+    flutterVersionName = "1.0"
+}
+
+// Flutter passes `--dart-define` values as comma-separated base64 entries in
+// the `dart-defines` Gradle property. Decode them here so release builds can
+// fail before an invalid configuration reaches a device.
+def dartDefines = [:]
+def encodedDartDefines = project.findProperty("dart-defines")?.toString()
+if (encodedDartDefines != null && !encodedDartDefines.isEmpty()) {
+    encodedDartDefines.split(",").each { encoded ->
+        def decoded = new String(encoded.decodeBase64(), "UTF-8")
+        def separator = decoded.indexOf("=")
+        if (separator > 0) {
+            dartDefines[decoded.substring(0, separator)] = decoded.substring(separator + 1)
+        }
+    }
+}
+
+def rawAppEnv = dartDefines["APP_ENV"]?.toString()?.trim()
+def appEnvProvided = rawAppEnv != null && !rawAppEnv.isEmpty()
+def appEnv = (rawAppEnv ?: "dev").toLowerCase()
+def apiBaseUrl = (dartDefines["API_BASE_URL"] ?: "").toString().trim()
+def requiresHttps = appEnv == "prod" || appEnv == "staging"
+
+// Release signing credentials live in android/key.properties, which is
+// gitignored. Debug builds do not need the file.
+def keystoreProperties = new Properties()
+def keystorePropertiesFile = rootProject.file("key.properties")
+def hasKeystoreFile = keystorePropertiesFile.exists()
+if (hasKeystoreFile) {
+    keystorePropertiesFile.withReader("UTF-8") { reader ->
+        keystoreProperties.load(reader)
+    }
+}
+
+def requiredSigningKeys = ["storeFile", "storePassword", "keyAlias", "keyPassword"]
+def missingSigningKeys = requiredSigningKeys.findAll { key ->
+    keystoreProperties[key] == null ||
+            keystoreProperties[key].toString().trim().isEmpty()
+}
+def hasReleaseSigning = hasKeystoreFile && missingSigningKeys.isEmpty()
+
+android {
+    namespace = "com.stocksystem.stock_system"
+    compileSdk = flutter.compileSdkVersion
+    ndkVersion = flutter.ndkVersion
+
+    compileOptions {
+        sourceCompatibility = JavaVersion.VERSION_1_8
+        targetCompatibility = JavaVersion.VERSION_1_8
+    }
+
+    defaultConfig {
+        // TODO: Specify your own unique Application ID (https://developer.android.com/studio/build/application-id.html).
+        applicationId = "com.stocksystem.stock_system"
+        // You can update the following values to match your application needs.
+        // For more information, see: https://docs.flutter.dev/deployment/android#reviewing-the-gradle-build-configuration.
+        // API 23 is required by EncryptedSharedPreferences in
+        // flutter_secure_storage.
+        minSdk = 23
+        targetSdk = flutter.targetSdkVersion
+        versionCode = flutterVersionCode.toInteger()
+        versionName = flutterVersionName
+    }
+
+    signingConfigs {
+        if (hasReleaseSigning) {
+            release {
+                keyAlias keystoreProperties["keyAlias"]
+                keyPassword keystoreProperties["keyPassword"]
+                storeFile keystoreProperties["storeFile"] ? file(keystoreProperties["storeFile"]) : null
+                storePassword keystoreProperties["storePassword"]
+            }
+        }
+    }
+
+    buildTypes {
+        release {
+            if (hasReleaseSigning) {
+                signingConfig signingConfigs.release
+            }
+        }
+    }
+}
+
+flutter {
+    source = "../.."
+}
+
+def verifyReleaseSigning = tasks.register("verifyReleaseSigning") {
+    doFirst {
+        if (!hasKeystoreFile) {
+            throw new GradleException(
+                "Release builds require android/key.properties with " +
+                "storeFile, storePassword, keyAlias, and keyPassword."
+            )
+        }
+        if (!missingSigningKeys.isEmpty()) {
+            throw new GradleException(
+                "android/key.properties is missing: " +
+                "${missingSigningKeys.join(', ')}."
+            )
+        }
+        def keystoreFile = file(keystoreProperties["storeFile"])
+        if (!keystoreFile.exists()) {
+            throw new GradleException(
+                "android/key.properties storeFile does not exist: $keystoreFile"
+            )
+        }
+    }
+}
+
+def verifyEnvironmentConfig = tasks.register("verifyEnvironmentConfig") {
+    doFirst {
+        if (!(appEnv in ["dev", "staging", "prod"])) {
+            throw new GradleException(
+                "APP_ENV must be dev, staging, or prod; got '$appEnv'."
+            )
+        }
+        if (!appEnvProvided || appEnv == "dev") {
+            throw new GradleException(
+                "Release builds require --dart-define=APP_ENV=staging or " +
+                "prod; got " +
+                (appEnvProvided ? "'$appEnv'." : "no APP_ENV (defaults to dev).")
+            )
+        }
+        if (!requiresHttps) {
+            return
+        }
+        if (apiBaseUrl.isEmpty()) {
+            throw new GradleException(
+                "${appEnv} builds require " +
+                "--dart-define=API_BASE_URL=https://..."
+            )
+        }
+        if (!apiBaseUrl.toLowerCase().startsWith("https://")) {
+            throw new GradleException(
+                "${appEnv} API_BASE_URL must use HTTPS."
+            )
+        }
+    }
+}
+
+tasks.matching { it.name == "assembleRelease" || it.name == "bundleRelease" }.configureEach {
+    dependsOn(verifyReleaseSigning)
+    dependsOn(verifyEnvironmentConfig)
+}

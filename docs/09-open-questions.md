@@ -251,6 +251,7 @@ Record confirmed answers here so later work has one source of truth.
 | 2026-12-02 | Scope | Inventory/stock management, not trading or POS | User |
 | 2026-12-02 | Mode | Offline-first mobile app with local data, import/export, and sync when online | User |
 | 2026-12-02 | Phase | Planning documents only; no application code yet | User |
+| 2026-12-03 | Phase | Phase 1 foundation scaffolded in `app/`: Flutter + Drift schema v1, no product screens or sync yet | User approved |
 | 2026-12-02 | R1 | Server always accepts real stock movements and flags problems | User |
 | 2026-12-02 | R2 | Server records actor and authoritative time, not the phone | User |
 | 2026-12-02 | R3 | Per-person accounts; stock adjustments require a reason | User |

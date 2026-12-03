@@ -1,0 +1,14 @@
+/.gradle
+/captures/
+/local.properties
+GeneratedPluginRegistrant.java
+
+# The Gradle wrapper is committed so clean checkouts and CI can build without
+# a separately installed Gradle.
+# gradle-wrapper.jar, gradlew, gradlew.bat are intentionally tracked.
+
+# Remember to never publicly share your keystore.
+# See: https://flutter.dev/docs/deployment/android#build-and-release
+key.properties
+**/*.keystore
+**/*.jks

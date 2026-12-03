@@ -1,0 +1,19 @@
+# Local secrets and build configuration
+**/.env
+**/.env.*
+**/*.keystore
+**/*.jks
+**/key.properties
+**/android/local.properties
+**/ios/Flutter/Generated.xcconfig
+**/ios/Flutter/flutter_export_environment.sh
+
+# IDE and OS noise (the app/ Flutter .gitignore covers build output)
+.idea/
+*.iml
+.vscode/
+.DS_Store
+
+# Crash and debug artifacts
+*.symbols
+*.map.json

@@ -1,0 +1,19 @@
+{
+  "@@locale": "en",
+  "appTitle": "Stock System",
+  "homeSubtitle": "Your stock ledger lives on this device. Sync arrives later.",
+  "phaseLabel": "PHASE 1",
+  "businessLabel": "Business",
+  "defaultLocationLabel": "Default location",
+  "productsLabel": "Products",
+  "databaseReady": "Local database ready",
+  "notAvailable": "Not set",
+  "foundationNote": "Foundation build: theme, navigation, local database, and secure session skeleton. Product screens arrive in Phase 2.",
+  "emptyTitle": "No local data yet",
+  "emptyBody": "The local database is empty. Restart the app to run setup again.",
+  "loadError": "Could not load local data.",
+  "retry": "Retry",
+  "notFoundTitle": "Page not found",
+  "notFoundBody": "That screen does not exist.",
+  "backToHome": "Back to home"
+}

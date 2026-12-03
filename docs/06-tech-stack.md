@@ -70,7 +70,8 @@ Inventory needs joins (product + location + movement), aggregate queries, constr
 
 ## 5. Proposed repository layout
 
-This is the target shape once scaffolding starts. No code is created yet.
+This is the target shape. The Flutter app now lives in `app/`; `backend/` and
+`infra/` arrive with Phase 4.
 
 ```text
 stock-system/

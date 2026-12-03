@@ -2,7 +2,9 @@
 
 Working title for an **offline-first inventory and stock management mobile app**.
 
-> **Status: Planning.** No application code exists yet. This repository currently contains product, architecture, data, and delivery documents only.
+> **Status: Phase 1 foundation (2026-12-03).** The Flutter app scaffold, Drift
+> schema v1, theme, routing, localization, secure session skeleton, tests, and CI
+> exist under [`app/`](app). No product screens or sync yet.
 
 ## What it is
 
@@ -39,7 +41,7 @@ These four rules are binding for v1 and override any conflicting detail elsewher
 | [06 — Tech Stack](docs/06-tech-stack.md) | Proposed stack, alternatives, and decision records |
 | [07 — Security & Standards](docs/07-security-and-standards.md) | Threat model, auth, RBAC, data protection, testing gates |
 | [08 — Roadmap](docs/08-roadmap.md) | Phased delivery plan with exit criteria |
-| [09 — Open Questions](docs/09-open-questions.md) | Decisions needed before scaffolding and defaults if you want me to choose |
+| [09 — Open Questions](docs/09-open-questions.md) | Confirmed decisions, defaults, and the running decision log |
 
 ## Proposed architecture at a glance
 
@@ -56,6 +58,106 @@ These four rules are binding for v1 and override any conflicting detail elsewher
 
 These are proposals, not final decisions. The blocking choices are listed in [09 — Open Questions](docs/09-open-questions.md).
 
+## Running the app
+
+Requirements: Flutter 3.22.x (Dart 3.4) and, for device/APK work, the Android SDK.
+
+```bash
+cd app
+flutter pub get
+
+# After changing Drift tables or DAOs:
+dart run build_runner build --delete-conflicting-outputs
+
+# After changing lib/l10n/*.arb:
+flutter gen-l10n
+
+flutter run
+```
+
+Quality gates (also run in CI):
+
+```bash
+flutter analyze
+flutter test
+dart format --output=none --set-exit-if-changed lib test integration_test
+```
+
+Build a debug APK (no signing setup required):
+
+```bash
+cd app
+flutter build apk --debug --dart-define=APP_ENV=dev
+```
+
+### Release signing
+
+Release builds refuse to start without signing credentials; they no longer
+fall back to the debug key. Create an upload keystore and a gitignored
+`app/android/key.properties`:
+
+```properties
+# app/android/key.properties (never commit this file)
+storeFile=../upload-keystore.jks
+storePassword=change-me
+keyAlias=upload
+keyPassword=change-me
+```
+
+```bash
+cd app
+flutter build apk --release \
+  --dart-define=APP_ENV=prod \
+  --dart-define=API_BASE_URL=https://api.example.com
+```
+
+Gradle fails a release build when `key.properties` is missing or incomplete,
+when a release build has no `APP_ENV` (defaults to `dev`) or an unknown value,
+and when `APP_ENV=staging` or `prod` is combined with an empty or non-HTTPS
+`API_BASE_URL`. iOS reads the same defines in a `Verify Build Config` run-script
+phase and fails Release builds for the same reasons, so bad configuration is
+caught at build time on both platforms instead of on a device.
+
+### Configuration
+
+Client configuration is compile-time only; no secrets are committed.
+
+| Define | Default | Notes |
+|---|---|---|
+| `APP_ENV` | `dev` | `dev`, `staging`, or `prod` |
+| `API_BASE_URL` | `http://10.0.2.2:8080` in dev | Staging/prod require an explicit HTTPS URL |
+| `SENTRY_DSN` | empty | Crash reporting stays disabled until a full HTTPS DSN (`https://<key>@<host>/<project-id>`) is supplied; an invalid DSN never blocks startup |
+
+Android blocks cleartext traffic and app-data backup. Tokens and lease data live only in Keychain/Keystore-backed storage. The dev `http://10.0.2.2:8080` value is a placeholder for the backend phase; cleartext is currently blocked, and a debug-only exception will be added when the API exists.
+
+### First run
+
+The app opens an on-device Drift database and seeds a provisional business
+(`My Business`, `USD`, `UTC`), a default location (`Main`, code `MAIN`), and a
+device ID. Phase 2 onboarding replaces the provisional business settings. All
+core data is local; no network calls exist yet.
+
+Schema v1 covers businesses, locations, categories, products, the append-only
+`stock_movements` ledger, `movement_sync_status`, `stock_balances`, and local
+`sync_state`. SQLite triggers reject movement updates/deletes and invalid
+reason/sign combinations; partial unique indexes protect active SKU, barcode,
+and location codes.
+
+### Project layout
+
+```text
+app/
+├── lib/
+│   ├── app/                 # bootstrap, router, theme, providers
+│   ├── core/                # config, errors, ids, quantity scale, monitoring
+│   ├── data/                # Drift database, DAOs, seed, repositories
+│   ├── features/            # auth skeleton, dashboard foundation screen
+│   ├── l10n/                # ARB source and generated localizations
+│   └── main.dart
+├── test/                    # unit, database, repository, widget tests
+└── integration_test/        # device-level boot test
+```
+
 ## Glossary
 
 | Term | Meaning |
@@ -71,8 +173,10 @@ These are proposals, not final decisions. The blocking choices are listed in [09
 
 ## Next step
 
-Review [09 — Open Questions](docs/09-open-questions.md). The four binding rules and all blocking decisions are confirmed: per-person accounts (Q3), FastAPI + PostgreSQL with custom sync (Q1), Android first with iOS before public release (Q2), and a single default location UI on a multi-location data model (Q4). Next: scaffold the project (Phase 1) against these documents.
+Phase 1 foundation is scaffolded. Next: Phase 2 — the offline inventory MVP
+(onboarding, catalog, stock operations, balances, dashboard, search) against the
+confirmed decisions in [09 — Open Questions](docs/09-open-questions.md).
 
 ---
 
-_Document set version: 0.2 — 2026-12-02_
+_Document set version: 0.3 — 2026-12-03_

@@ -1,6 +1,6 @@
 # 08 — Roadmap
 
-> Status: Draft v0.1 · 2026-12-02
+> Status: Phase 1 foundation scaffolded · 2026-12-03
 > Related: [01 — Product Requirements](01-product-requirements.md), [09 — Open Questions](09-open-questions.md)
 
 ## 1. Delivery principles
@@ -26,7 +26,7 @@
 
 Relative effort is not a calendar estimate. It will be refined after Phase 1.
 
-## 3. Phase 0 — Planning and decisions (current)
+## 3. Phase 0 — Planning and decisions (complete)
 
 **Goal:** agree on what is being built and how, before code.
 
@@ -43,7 +43,7 @@ Exit criteria:
 - Platform priority (Q2-A: Android first) and location model (Q4-A: single default location UI) confirmed; MVP scope confirmed.
 - No blocking question remains open.
 
-## 4. Phase 1 — Foundation
+## 4. Phase 1 — Foundation (current)
 
 **Goal:** a clean Flutter project that runs, migrates, and tests, with no product screens yet.
 
